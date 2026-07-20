@@ -19,15 +19,18 @@
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
 
-#define FREQUENCE 1050
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "active_marker_config.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+typedef enum
+{
+  ACTIVE_MARKER_PHASE_ON,
+  ACTIVE_MARKER_PHASE_OFF
+} ActiveMarkerPhase;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -43,7 +46,8 @@
 TIM_HandleTypeDef htim2;
 
 /* USER CODE BEGIN PV */
-
+static volatile ActiveMarkerPhase active_marker_phase;
+static volatile uint8_t active_marker_symbol;
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -51,15 +55,58 @@ void SystemClock_Config(void);
 static void MX_GPIO_Init(void);
 static void MX_TIM2_Init(void);
 /* USER CODE BEGIN PFP */
-
+static void ActiveMarker_Start(void);
+static void ActiveMarker_Write(uint8_t enabled);
+static uint32_t ActiveMarker_GetIntervalUs(void);
+static void ActiveMarker_ScheduleUs(uint32_t delay_us);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-void delay_us (uint16_t us)
+static void ActiveMarker_Write(uint8_t enabled)
 {
-	__HAL_TIM_SET_COUNTER(&htim2,0);  // set the counter value a 0
-	while (__HAL_TIM_GET_COUNTER(&htim2) < us);  // wait for the counter to reach the us input in the parameter
+#if ACTIVE_MARKER_ACTIVE_HIGH
+  HAL_GPIO_WritePin(Main_LED_GPIO_Port, Main_LED_Pin,
+                    enabled ? GPIO_PIN_SET : GPIO_PIN_RESET);
+#else
+  HAL_GPIO_WritePin(Main_LED_GPIO_Port, Main_LED_Pin,
+                    enabled ? GPIO_PIN_RESET : GPIO_PIN_SET);
+#endif
+}
+
+static uint32_t ActiveMarker_GetIntervalUs(void)
+{
+  uint8_t bit_position;
+
+  if (active_marker_symbol == 0U)
+  {
+    return ACTIVE_MARKER_START_US;
+  }
+
+  bit_position = ACTIVE_MARKER_NUM_BITS - active_marker_symbol;
+  return ((ACTIVE_MARKER_ID >> bit_position) & 1UL) != 0UL
+             ? ACTIVE_MARKER_ONE_US
+             : ACTIVE_MARKER_ZERO_US;
+}
+
+static void ActiveMarker_ScheduleUs(uint32_t delay_us)
+{
+  __HAL_TIM_SET_AUTORELOAD(&htim2, delay_us - 1U);
+  __HAL_TIM_SET_COUNTER(&htim2, 0U);
+}
+
+static void ActiveMarker_Start(void)
+{
+  active_marker_symbol = 0U;
+  active_marker_phase = ACTIVE_MARKER_PHASE_ON;
+  ActiveMarker_Write(1U);
+  ActiveMarker_ScheduleUs(ACTIVE_MARKER_ON_US);
+  __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+
+  if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
+  {
+    Error_Handler();
+  }
 }
 /* USER CODE END 0 */
 
@@ -93,19 +140,14 @@ int main(void)
   MX_GPIO_Init();
   MX_TIM2_Init();
   /* USER CODE BEGIN 2 */
-
-  HAL_TIM_Base_Start(&htim2);
-
-  int usDelay = (1000000/FREQUENCE)/2;
-
+  ActiveMarker_Start();
   /* USER CODE END 2 */
 
   /* Infinite loop */
   /* USER CODE BEGIN WHILE */
   while (1)
   {
-	  HAL_GPIO_TogglePin(GPIOA, Main_LED_Pin);
-	  delay_us(usDelay);
+    __WFI();
   }
   /* USER CODE END 3 */
 }
@@ -227,6 +269,35 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
+void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+{
+  uint32_t interval_us;
+
+  if (htim->Instance != TIM2)
+  {
+    return;
+  }
+
+  if (active_marker_phase == ACTIVE_MARKER_PHASE_ON)
+  {
+    ActiveMarker_Write(0U);
+    active_marker_phase = ACTIVE_MARKER_PHASE_OFF;
+    interval_us = ActiveMarker_GetIntervalUs();
+    ActiveMarker_ScheduleUs(interval_us - ACTIVE_MARKER_ON_US);
+  }
+  else
+  {
+    active_marker_symbol++;
+    if (active_marker_symbol > ACTIVE_MARKER_NUM_BITS)
+    {
+      active_marker_symbol = 0U;
+    }
+
+    ActiveMarker_Write(1U);
+    active_marker_phase = ACTIVE_MARKER_PHASE_ON;
+    ActiveMarker_ScheduleUs(ACTIVE_MARKER_ON_US);
+  }
+}
 
 /* USER CODE END 4 */
 
