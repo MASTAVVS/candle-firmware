@@ -26,11 +26,6 @@
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-typedef enum
-{
-  ACTIVE_MARKER_PHASE_ON,
-  ACTIVE_MARKER_PHASE_OFF
-} ActiveMarkerPhase;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -46,7 +41,6 @@ typedef enum
 TIM_HandleTypeDef htim2;
 
 /* USER CODE BEGIN PV */
-static volatile ActiveMarkerPhase active_marker_phase;
 static volatile uint8_t active_marker_symbol;
 /* USER CODE END PV */
 
@@ -56,24 +50,11 @@ static void MX_GPIO_Init(void);
 static void MX_TIM2_Init(void);
 /* USER CODE BEGIN PFP */
 static void ActiveMarker_Start(void);
-static void ActiveMarker_Write(uint8_t enabled);
 static uint32_t ActiveMarker_GetIntervalUs(void);
-static void ActiveMarker_ScheduleUs(uint32_t delay_us);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
 /* USER CODE BEGIN 0 */
-static void ActiveMarker_Write(uint8_t enabled)
-{
-#if ACTIVE_MARKER_ACTIVE_HIGH
-  HAL_GPIO_WritePin(Main_LED_GPIO_Port, Main_LED_Pin,
-                    enabled ? GPIO_PIN_SET : GPIO_PIN_RESET);
-#else
-  HAL_GPIO_WritePin(Main_LED_GPIO_Port, Main_LED_Pin,
-                    enabled ? GPIO_PIN_RESET : GPIO_PIN_SET);
-#endif
-}
-
 static uint32_t ActiveMarker_GetIntervalUs(void)
 {
   uint8_t bit_position;
@@ -89,24 +70,36 @@ static uint32_t ActiveMarker_GetIntervalUs(void)
              : ACTIVE_MARKER_ZERO_US;
 }
 
-static void ActiveMarker_ScheduleUs(uint32_t delay_us)
-{
-  __HAL_TIM_SET_AUTORELOAD(&htim2, delay_us - 1U);
-  __HAL_TIM_SET_COUNTER(&htim2, 0U);
-}
-
 static void ActiveMarker_Start(void)
 {
-  active_marker_symbol = 0U;
-  active_marker_phase = ACTIVE_MARKER_PHASE_ON;
-  ActiveMarker_Write(1U);
-  ActiveMarker_ScheduleUs(ACTIVE_MARKER_ON_US);
-  __HAL_TIM_CLEAR_FLAG(&htim2, TIM_FLAG_UPDATE);
+  GPIO_InitTypeDef GPIO_InitStruct = {0};
 
-  if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK)
-  {
-    Error_Handler();
-  }
+  __HAL_TIM_DISABLE(&htim2);
+  __HAL_TIM_DISABLE_IT(&htim2, TIM_IT_UPDATE);
+  __HAL_TIM_SET_COUNTER(&htim2, 0U);
+
+  GPIO_InitStruct.Pin = Main_LED_Pin;
+  GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+  GPIO_InitStruct.Pull = GPIO_NOPULL;
+  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_VERY_HIGH;
+  GPIO_InitStruct.Alternate = GPIO_AF2_TIM2;
+  HAL_GPIO_Init(Main_LED_GPIO_Port, &GPIO_InitStruct);
+
+  active_marker_symbol = 0U;
+  TIM2->CR1 &= ~TIM_CR1_ARPE;
+  TIM2->CCMR1 &= ~(TIM_CCMR1_CC2S | TIM_CCMR1_OC2M | TIM_CCMR1_OC2PE);
+  TIM2->CCMR1 |= TIM_CCMR1_OC2M_1 | TIM_CCMR1_OC2M_2;
+  TIM2->CCER &= ~(TIM_CCER_CC2E | TIM_CCER_CC2P);
+#if !ACTIVE_MARKER_ACTIVE_HIGH
+  TIM2->CCER |= TIM_CCER_CC2P;
+#endif
+  TIM2->CCR2 = ACTIVE_MARKER_ON_US;
+  TIM2->ARR = ACTIVE_MARKER_START_US - 1U;
+  TIM2->EGR = TIM_EGR_UG;
+  TIM2->SR = 0U;
+  TIM2->CCER |= TIM_CCER_CC2E;
+  __HAL_TIM_ENABLE_IT(&htim2, TIM_IT_UPDATE);
+  __HAL_TIM_ENABLE(&htim2);
 }
 /* USER CODE END 0 */
 
@@ -168,8 +161,9 @@ void SystemClock_Config(void)
   /** Initializes the RCC Oscillators according to the specified parameters
   * in the RCC_OscInitTypeDef structure.
   */
-  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-  RCC_OscInitStruct.HSEState = RCC_HSE_BYPASS;
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
   RCC_OscInitStruct.PLL.PLLState = RCC_PLL_NONE;
   if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
   {
@@ -180,7 +174,7 @@ void SystemClock_Config(void)
   */
   RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
                               |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
-  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSE;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
   RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
   RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV1;
   RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV1;
@@ -210,7 +204,7 @@ static void MX_TIM2_Init(void)
 
   /* USER CODE END TIM2_Init 1 */
   htim2.Instance = TIM2;
-  htim2.Init.Prescaler = 20-1;
+  htim2.Init.Prescaler = 16-1;
   htim2.Init.CounterMode = TIM_COUNTERMODE_UP;
   htim2.Init.Period = 0xffff-1;
   htim2.Init.ClockDivision = TIM_CLOCKDIVISION_DIV1;
@@ -269,34 +263,15 @@ static void MX_GPIO_Init(void)
 }
 
 /* USER CODE BEGIN 4 */
-void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef *htim)
+void ActiveMarker_TimerIRQHandler(void)
 {
-  uint32_t interval_us;
-
-  if (htim->Instance != TIM2)
+  active_marker_symbol++;
+  if (active_marker_symbol > ACTIVE_MARKER_NUM_BITS)
   {
-    return;
+    active_marker_symbol = 0U;
   }
 
-  if (active_marker_phase == ACTIVE_MARKER_PHASE_ON)
-  {
-    ActiveMarker_Write(0U);
-    active_marker_phase = ACTIVE_MARKER_PHASE_OFF;
-    interval_us = ActiveMarker_GetIntervalUs();
-    ActiveMarker_ScheduleUs(interval_us - ACTIVE_MARKER_ON_US);
-  }
-  else
-  {
-    active_marker_symbol++;
-    if (active_marker_symbol > ACTIVE_MARKER_NUM_BITS)
-    {
-      active_marker_symbol = 0U;
-    }
-
-    ActiveMarker_Write(1U);
-    active_marker_phase = ACTIVE_MARKER_PHASE_ON;
-    ActiveMarker_ScheduleUs(ACTIVE_MARKER_ON_US);
-  }
+  TIM2->ARR = ActiveMarker_GetIntervalUs() - 1U;
 }
 
 /* USER CODE END 4 */

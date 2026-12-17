@@ -56,7 +56,6 @@
 
 /* External variables --------------------------------------------------------*/
 /* USER CODE BEGIN EV */
-extern TIM_HandleTypeDef htim2;
 /* USER CODE END EV */
 
 /******************************************************************************/
@@ -142,7 +141,12 @@ void SysTick_Handler(void)
 /* USER CODE BEGIN 1 */
 void TIM2_IRQHandler(void)
 {
-  HAL_TIM_IRQHandler(&htim2);
+  if (((TIM2->SR & TIM_FLAG_UPDATE) != 0U) &&
+      ((TIM2->DIER & TIM_IT_UPDATE) != 0U))
+  {
+    TIM2->SR = ~TIM_FLAG_UPDATE;
+    ActiveMarker_TimerIRQHandler();
+  }
 }
 
 /* USER CODE END 1 */
